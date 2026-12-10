@@ -507,28 +507,47 @@ type ioMatchCandidate struct {
 	ops   uint64
 }
 
-// findIoDevice prefers exact device/label matches, then falls back to a
-// prefix-related candidate with the highest recent activity.
+// findIoDevice prefers exact device/label matches. Otherwise it falls back to
+// prefix matching. A device whose name or label is a prefix of the filesystem
+// is its parent (partition -> disk, e.g. nda0p2 -> nda0), and the longest one
+// wins so disk13s2 maps to disk13 rather than disk1. Without a parent, it uses
+// the most active device that the filesystem is a prefix of (e.g. sd -> sda).
 func findIoDevice(filesystem string, diskIoCounters map[string]disk.IOCountersStat) (string, bool) {
 	filesystem = normalizeDeviceName(filesystem)
 	if filesystem == "" {
 		return "", false
 	}
 
+	parent, parentLen := "", 0
 	candidates := []ioMatchCandidate{}
 
 	for _, d := range diskIoCounters {
-		if normalizeDeviceName(d.Name) == filesystem || (d.Label != "" && normalizeDeviceName(d.Label) == filesystem) {
+		name := normalizeDeviceName(d.Name)
+		label := ""
+		if d.Label != "" {
+			label = normalizeDeviceName(d.Label)
+		}
+		if name == filesystem || (label != "" && label == filesystem) {
 			return d.Name, true
 		}
-		if prefixRelated(normalizeDeviceName(d.Name), filesystem) ||
-			(d.Label != "" && prefixRelated(normalizeDeviceName(d.Label), filesystem)) {
+		if n := parentMatchLen(filesystem, name, label); n > 0 {
+			if n > parentLen || (n == parentLen && d.Name < parent) {
+				parent, parentLen = d.Name, n
+			}
+			continue
+		}
+		if prefixRelated(name, filesystem) || (label != "" && prefixRelated(label, filesystem)) {
 			candidates = append(candidates, ioMatchCandidate{
 				name:  d.Name,
 				bytes: d.ReadBytes + d.WriteBytes,
 				ops:   d.ReadCount + d.WriteCount,
 			})
 		}
+	}
+
+	if parent != "" {
+		slog.Info("Using disk I/O fallback", "requested", filesystem, "selected", parent)
+		return parent, true
 	}
 
 	if len(candidates) == 0 {
@@ -546,6 +565,18 @@ func findIoDevice(filesystem string, diskIoCounters map[string]disk.IOCountersSt
 
 	slog.Info("Using disk I/O fallback", "requested", filesystem, "selected", best.name)
 	return best.name, true
+}
+
+// parentMatchLen returns the length of the longest of name and label that is a
+// strict prefix of filesystem, or 0 if neither is.
+func parentMatchLen(filesystem, name, label string) int {
+	n := 0
+	for _, id := range []string{name, label} {
+		if id != "" && len(id) < len(filesystem) && strings.HasPrefix(filesystem, id) && len(id) > n {
+			n = len(id)
+		}
+	}
+	return n
 }
 
 // mostActiveIoDevice returns the device with the highest I/O activity,

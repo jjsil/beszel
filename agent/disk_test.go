@@ -871,6 +871,64 @@ func TestFindIoDevice(t *testing.T) {
 	})
 }
 
+func TestFindIoDeviceParentDisk(t *testing.T) {
+	t.Run("prefers the most specific parent over a busier shorter one", func(t *testing.T) {
+		// macOS: disk1 is a prefix of disk13s2 and busier, but disk13 is the parent.
+		ioCounters := map[string]disk.IOCountersStat{
+			"disk1":  {Name: "disk1", ReadBytes: 9000, WriteBytes: 9000},
+			"disk13": {Name: "disk13", ReadBytes: 10, WriteBytes: 10},
+		}
+
+		device, ok := findIoDevice("/dev/disk13s2", ioCounters)
+		assert.True(t, ok)
+		assert.Equal(t, "disk13", device)
+	})
+
+	t.Run("still maps to the shorter parent when it is the only one", func(t *testing.T) {
+		ioCounters := map[string]disk.IOCountersStat{
+			"disk1":  {Name: "disk1", ReadBytes: 10, WriteBytes: 10},
+			"disk13": {Name: "disk13", ReadBytes: 9000, WriteBytes: 9000},
+		}
+
+		device, ok := findIoDevice("disk1s2", ioCounters)
+		assert.True(t, ok)
+		assert.Equal(t, "disk1", device)
+	})
+
+	t.Run("prefers the most specific md parent", func(t *testing.T) {
+		ioCounters := map[string]disk.IOCountersStat{
+			"md1":  {Name: "md1", ReadBytes: 9000, WriteBytes: 9000},
+			"md12": {Name: "md12", ReadBytes: 10, WriteBytes: 10},
+		}
+
+		device, ok := findIoDevice("md12p1", ioCounters)
+		assert.True(t, ok)
+		assert.Equal(t, "md12", device)
+	})
+
+	t.Run("prefers a parent over a busier device the request is a prefix of", func(t *testing.T) {
+		ioCounters := map[string]disk.IOCountersStat{
+			"nvme0n1":   {Name: "nvme0n1", ReadBytes: 10, WriteBytes: 10},
+			"nvme0n1p1": {Name: "nvme0n1p1", ReadBytes: 9000, WriteBytes: 9000},
+		}
+
+		device, ok := findIoDevice("nvme0n1p", ioCounters)
+		assert.True(t, ok)
+		assert.Equal(t, "nvme0n1", device)
+	})
+
+	t.Run("matches a parent by label", func(t *testing.T) {
+		ioCounters := map[string]disk.IOCountersStat{
+			"dm-0": {Name: "dm-0", Label: "vg", ReadBytes: 9000, WriteBytes: 9000},
+			"dm-1": {Name: "dm-1", Label: "vg-data", ReadBytes: 10, WriteBytes: 10},
+		}
+
+		device, ok := findIoDevice("vg-data1", ioCounters)
+		assert.True(t, ok)
+		assert.Equal(t, "dm-1", device)
+	})
+}
+
 func TestFilesystemMatchesPartitionSetting(t *testing.T) {
 	p := disk.PartitionStat{Device: "/dev/ada0p2", Mountpoint: "/"}
 
